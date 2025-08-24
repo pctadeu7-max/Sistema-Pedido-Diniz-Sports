@@ -1,0 +1,230 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Gerador de Chaves de Licença</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        /* Estilo para um tema escuro opcional, se necessário */
+        body.dark {
+            background-color: #111827;
+            color: #d1d5db;
+        }
+        .dark .bg-white { background-color: #1f2937; }
+        .dark .text-gray-800 { color: #d1d5db; }
+        .dark .text-gray-700 { color: #9ca3af; }
+        .dark .text-gray-600 { color: #6b7280; }
+        .dark .border-gray-300 { border-color: #4b5563; }
+        .dark .bg-gray-50 { background-color: #374151; }
+        .dark .text-white { color: #f9fafb; }
+        .dark .bg-green-100 { background-color: rgba(16, 185, 129, 0.1); }
+        .dark .bg-red-100 { background-color: rgba(239, 68, 68, 0.1); }
+    </style>
+</head>
+<body class="bg-gray-100 font-sans">
+
+    <div class="container mx-auto p-4 md:p-8 max-w-4xl">
+        <h1 class="text-2xl md:text-3xl font-bold text-center mb-8 text-gray-800">Painel de Gestão de Licenças</h1>
+
+        <div class="bg-white p-6 rounded-xl shadow-lg mb-8">
+            <h2 class="text-xl font-semibold mb-4 text-gray-800">Gerar Nova Chave</h2>
+            <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
+                <div>
+                    <label for="clientEmail" class="block text-sm font-medium text-gray-700">Email do Cliente</label>
+                    <input type="email" id="clientEmail" class="mt-1 block w-full p-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 bg-gray-50 text-gray-800" placeholder="Ex: cliente@email.com">
+                </div>
+                <div>
+                    <label for="validity" class="block text-sm font-medium text-gray-700">Validade (dias)</label>
+                    <input type="number" id="validity" value="365" class="mt-1 block w-full p-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 bg-gray-50 text-gray-800">
+                </div>
+                <div class="flex items-end">
+                    <button id="generateKeyButton" class="w-full bg-blue-600 text-white font-semibold py-2 px-4 rounded-lg shadow-md hover:bg-blue-700 transition duration-300">Gerar Chave</button>
+                </div>
+            </div>
+            <p id="newKeyDisplay" class="mt-4 font-mono text-center text-green-600"></p>
+            <p id="errorMessage" class="mt-4 text-center text-red-600"></p>
+        </div>
+
+        <div class="bg-white p-6 rounded-xl shadow-lg">
+            <h2 class="text-xl font-semibold mb-4 text-gray-800">Chaves Existentes</h2>
+            <ul id="keysList" class="space-y-3">
+                <!-- As chaves serão carregadas aqui -->
+                <li class="text-center text-gray-500">A carregar chaves...</li>
+            </ul>
+        </div>
+    </div>
+
+    <script type="module">
+        // Importar as funções do Firebase
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
+        import { getAuth, signInAnonymously, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
+        import { getFirestore, collection, addDoc, onSnapshot, doc, updateDoc, serverTimestamp, query, orderBy } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
+
+        // Sua configuração do Firebase (a mesma da sua aplicação principal)
+        const firebaseConfig = {
+            apiKey: "AIzaSyCyZwLeY1z42iUzWQ2drZoBB6ylmbZ_pnU",
+            authDomain: "gerenciamentodeproducao-1231a.firebaseapp.com",
+            projectId: "gerenciamentodeproducao-1231a",
+            storageBucket: "gerenciamentodeproducao-1231a.appspot.com",
+            messagingSenderId: "72077034282",
+            appId: "1:72077034282:web:c6e29aa04dfea40df2d453",
+            measurementId: "G-VB95VYW0CK"
+        };
+
+        // Inicializar o Firebase
+        const app = initializeApp(firebaseConfig);
+        const db = getFirestore(app);
+        const auth = getAuth(app);
+        
+        // O appId é usado para construir o caminho no Firestore
+        const appId = 'default-app-id'; // Use o mesmo ID que a sua app principal ou um padrão
+
+        // Elementos do DOM
+        const generateKeyButton = document.getElementById('generateKeyButton');
+        const clientEmailInput = document.getElementById('clientEmail');
+        const validityInput = document.getElementById('validity');
+        const newKeyDisplay = document.getElementById('newKeyDisplay');
+        const errorMessage = document.getElementById('errorMessage');
+        const keysList = document.getElementById('keysList');
+
+        // Função para gerar uma chave aleatória
+        function generateRandomKey() {
+            const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
+            let key = 'KEY-';
+            for (let i = 0; i < 12; i++) {
+                key += chars.charAt(Math.floor(Math.random() * chars.length));
+                if ((i + 1) % 4 === 0 && i < 11) key += '-';
+            }
+            return key;
+        }
+        
+        // Função para exibir mensagens de erro/sucesso
+        function showMessage(message, isError = false) {
+            errorMessage.textContent = isError ? message : '';
+            newKeyDisplay.textContent = !isError ? message : '';
+            setTimeout(() => {
+                errorMessage.textContent = '';
+                newKeyDisplay.textContent = '';
+            }, 5000);
+        }
+
+        // Adicionar uma nova chave à base de dados
+        async function addNewKey() {
+            const clientEmail = clientEmailInput.value.trim().toLowerCase();
+            const validityDays = parseInt(validityInput.value);
+
+            if (!clientEmail || !/^\S+@\S+\.\S+$/.test(clientEmail) || isNaN(validityDays) || validityDays <= 0) {
+                showMessage('Por favor, preencha um email válido e um número de dias positivo.', true);
+                return;
+            }
+
+            generateKeyButton.disabled = true;
+            generateKeyButton.textContent = 'A gerar...';
+
+            const newKey = generateRandomKey();
+            const creationDate = new Date();
+            const expirationDate = new Date();
+            expirationDate.setDate(creationDate.getDate() + validityDays);
+
+            try {
+                // O caminho para a coleção deve ser o mesmo usado na sua aplicação principal
+                const licensesCollectionRef = collection(db, `artifacts/${appId}/public/data/licenses`);
+                await addDoc(licensesCollectionRef, {
+                    key: newKey,
+                    clientEmail: clientEmail,
+                    createdAt: serverTimestamp(),
+                    expiresAt: expirationDate,
+                    status: 'active'
+                });
+                showMessage(`Chave Gerada: ${newKey}`);
+                clientEmailInput.value = '';
+                validityInput.value = '365';
+            } catch (error) {
+                console.error("Erro ao adicionar chave: ", error);
+                showMessage('Ocorreu um erro ao salvar a chave. Verifique as regras de segurança.', true);
+            } finally {
+                generateKeyButton.disabled = false;
+                generateKeyButton.textContent = 'Gerar Chave';
+            }
+        }
+
+        // Carregar e exibir as chaves existentes
+        function loadAndDisplayKeys() {
+            const licensesCollectionRef = collection(db, `artifacts/${appId}/public/data/licenses`);
+            const q = query(licensesCollectionRef, orderBy('createdAt', 'desc'));
+
+            onSnapshot(q, (snapshot) => {
+                keysList.innerHTML = ''; // Limpar a lista
+                if (snapshot.empty) {
+                    keysList.innerHTML = '<li class="text-center text-gray-500">Nenhuma chave encontrada.</li>';
+                    return;
+                }
+                snapshot.forEach(docSnap => {
+                    const license = docSnap.data();
+                    const li = document.createElement('li');
+                    li.className = `p-4 rounded-lg flex flex-col sm:flex-row justify-between items-start sm:items-center gap-2 ${license.status === 'active' ? 'bg-green-100' : 'bg-red-100'}`;
+                    
+                    const expiresAtDate = license.expiresAt.toDate();
+                    const isExpired = new Date() > expiresAtDate;
+                    const statusText = isExpired ? 'Expirada' : license.status === 'active' ? 'Ativa' : 'Revogada';
+                    const statusColor = license.status === 'active' && !isExpired ? 'bg-green-200 text-green-800' : 'bg-red-200 text-red-800';
+
+                    li.innerHTML = `
+                        <div>
+                            <p class="font-mono text-sm text-gray-800">${license.key}</p>
+                            <p class="text-xs text-gray-600">${license.clientEmail} - Expira em: ${expiresAtDate.toLocaleDateString()}</p>
+                        </div>
+                        <div class="flex items-center gap-2">
+                            <span class="text-xs font-semibold px-2 py-1 rounded-full ${statusColor}">
+                                ${statusText}
+                            </span>
+                            <button data-id="${docSnap.id}" data-status="${license.status}" class="toggle-status-btn text-xs bg-gray-500 text-white py-1 px-3 rounded-full hover:bg-gray-600 transition">
+                                ${license.status === 'active' ? 'Revogar' : 'Reativar'}
+                            </button>
+                        </div>
+                    `;
+                    keysList.appendChild(li);
+                });
+            }, (error) => {
+                console.error("Erro ao carregar chaves:", error);
+                keysList.innerHTML = '<li class="text-center text-red-500">Erro ao carregar chaves. Verifique as permissões do Firestore.</li>';
+            });
+        }
+
+        // Lidar com o clique para revogar/reativar
+        async function toggleStatus(e) {
+            if (e.target.classList.contains('toggle-status-btn')) {
+                const id = e.target.dataset.id;
+                const currentStatus = e.target.dataset.status;
+                const newStatus = currentStatus === 'active' ? 'revoked' : 'active';
+                try {
+                    const licenseDocRef = doc(db, `artifacts/${appId}/public/data/licenses`, id);
+                    await updateDoc(licenseDocRef, { status: newStatus });
+                } catch (error) {
+                    console.error("Erro ao atualizar status: ", error);
+                    showMessage('Erro ao atualizar status.', true);
+                }
+            }
+        }
+
+        // Autenticação e Inicialização
+        onAuthStateChanged(auth, (user) => {
+            if (user) {
+                // Usuário está autenticado, podemos carregar os dados
+                console.log("Autenticado com sucesso como:", user.uid);
+                loadAndDisplayKeys();
+                generateKeyButton.addEventListener('click', addNewKey);
+                keysList.addEventListener('click', toggleStatus);
+            } else {
+                // Se não houver usuário, tenta o login anônimo
+                signInAnonymously(auth).catch(error => {
+                    console.error("Falha no login anônimo:", error);
+                    keysList.innerHTML = '<li class="text-center text-red-500">Falha na autenticação. Verifique as configurações do Firebase.</li>';
+                });
+            }
+        });
+
+    </script>
+</body>
+</html>

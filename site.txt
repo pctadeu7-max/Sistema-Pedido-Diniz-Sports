@@ -1,0 +1,921 @@
+import { useState, useEffect, useMemo, useRef } from 'react';
+// Não é necessária uma biblioteca externa de calendário
+
+// Importar as funções do Firebase
+import { initializeApp } from 'firebase/app';
+import { 
+    getAuth, 
+    signInAnonymously, 
+    onAuthStateChanged
+} from 'firebase/auth';
+import { 
+    getFirestore, 
+    collection, 
+    onSnapshot, 
+    addDoc, 
+    deleteDoc, 
+    doc, 
+    updateDoc,
+    query,
+    orderBy,
+    Timestamp,
+    where,
+    getDocs
+} from 'firebase/firestore';
+
+
+// --- CONFIGURAÇÃO DO FIREBASE ATUALIZADA ---
+// A configuração do seu app da web foi inserida aqui.
+const firebaseConfig = {
+  apiKey: "AIzaSyCyZwLeY1z42iUzWQ2drZoBB6ylmbZ_pnU",
+  authDomain: "gerenciamentodeproducao-1231a.firebaseapp.com",
+  projectId: "gerenciamentodeproducao-1231a",
+  storageBucket: "gerenciamentodeproducao-1231a.appspot.com",
+  messagingSenderId: "72077034282",
+  appId: "1:72077034282:web:c6e29aa04dfea40df2d453",
+  measurementId: "G-VB95VYW0CK"
+};
+
+// Inicializar o Firebase e os serviços
+const app = initializeApp(firebaseConfig);
+const db = getFirestore(app);
+const auth = getAuth(app);
+// CORREÇÃO: O appId foi fixado para corresponder ao caminho usado pelo gerador de chaves.
+// Isto garante que a aplicação principal procura as licenças no mesmo local onde são criadas.
+const appId = 'default-app-id';
+// ---------------------------------------------------------
+
+
+// Ícones
+const SunIcon = () => (<svg xmlns="http://www.w3.org/2000/svg" className="h-6 w-6" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><path strokeLinecap="round" strokeLinejoin="round" d="M12 3v1m0 16v1m9-9h-1M4 12H3m15.364 6.364l-.707-.707M6.343 6.343l-.707-.707m12.728 0l-.707.707M6.343 17.657l-.707.707M16 12a4 4 0 11-8 0 4 4 0 018 0z" /></svg>);
+const MoonIcon = () => (<svg xmlns="http://www.w3.org/2000/svg" className="h-6 w-6" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><path strokeLinecap="round" strokeLinejoin="round" d="M20.354 15.354A9 9 0 018.646 3.646 9.003 9.003 0 0012 21a9.003 9.003 0 008.354-5.646z" /></svg>);
+const CalendarIcon = () => (<svg xmlns="http://www.w3.org/2000/svg" className="h-6 w-6" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><path strokeLinecap="round" strokeLinejoin="round" d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z" /></svg>);
+
+// Componente da Tela de Licença (AGORA É O PONTO DE ENTRADA)
+const LicenseScreen = ({ onLicenseSuccess }) => {
+    const [licenseKey, setLicenseKey] = useState('');
+    const [email, setEmail] = useState('');
+    const [rememberMe, setRememberMe] = useState(true); 
+    const [error, setError] = useState('');
+    const [loading, setLoading] = useState(false);
+    const [lastAttempt, setLastAttempt] = useState(null);
+
+    useEffect(() => {
+        const savedEmail = localStorage.getItem('savedEmail');
+        if (savedEmail) {
+            setEmail(savedEmail);
+        }
+    }, []);
+
+    const handleValidation = async () => {
+        if (licenseKey.trim() === '' || email.trim() === '') {
+            setError('Por favor, preencha o e-mail e a chave de licença.');
+            return;
+        }
+        setLoading(true);
+        setError('');
+        setLastAttempt({ key: licenseKey.trim().toUpperCase(), email: email.trim().toLowerCase() });
+
+        try {
+            // Caminho correto para a coleção de licenças, igual ao da sua app principal
+            const licensesRef = collection(db, `artifacts/${appId}/public/data/licenses`);
+            const q = query(licensesRef, where("key", "==", licenseKey.trim().toUpperCase()), where("clientEmail", "==", email.trim().toLowerCase()));
+            const querySnapshot = await getDocs(q);
+
+            if (querySnapshot.empty) {
+                setError('Chave de licença ou e-mail inválidos.');
+                setLoading(false);
+                return;
+            }
+
+            let licenseData = null;
+            querySnapshot.forEach(doc => {
+                licenseData = doc.data();
+            });
+
+            if (licenseData.status !== 'active') {
+                setError('Esta chave de licença foi revogada ou não está ativa.');
+                setLoading(false);
+                return;
+            }
+
+            const expirationDate = licenseData.expiresAt.toDate();
+            if (new Date() > expirationDate) {
+                setError('Esta chave de licença expirou.');
+                setLoading(false);
+                return;
+            }
+
+            // Se a validação for um sucesso
+            if(rememberMe) {
+                // Salva a chave e o e-mail para não pedir novamente
+                localStorage.setItem('licenseKey', licenseKey.trim().toUpperCase());
+                localStorage.setItem('savedEmail', email.trim());
+            } else {
+                localStorage.removeItem('licenseKey');
+                localStorage.removeItem('savedEmail');
+            }
+            // Chama a função para liberar o acesso à aplicação principal
+            onLicenseSuccess();
+
+        } catch (e) {
+            console.error("Erro de validação: ", e);
+            setError('Ocorreu um erro ao validar a chave. Verifique a consola.');
+            setLoading(false);
+        }
+    };
+
+    return (
+        <div className="bg-gray-100 dark:bg-gray-900 min-h-screen flex items-center justify-center font-sans">
+            <div className="bg-white dark:bg-gray-800 p-8 rounded-lg shadow-xl w-full max-w-md m-4">
+                <h2 className="text-2xl font-bold text-center text-gray-800 dark:text-gray-200 mb-6">Ativar Licença</h2>
+                {error && (
+                    <div className="bg-red-100 border border-red-400 text-red-700 px-4 py-3 rounded-lg mb-4 text-sm" role="alert">
+                        <p><span className="font-bold">Erro:</span> {error}</p>
+                        {lastAttempt && (
+                            <div className="mt-2 pt-2 border-t border-red-300 text-xs">
+                                <p className="font-semibold">Tentativa de validação com:</p>
+                                <p><strong>Email:</strong> {lastAttempt.email}</p>
+                                <p><strong>Chave:</strong> {lastAttempt.key}</p>
+                            </div>
+                        )}
+                    </div>
+                )}
+                <div className="space-y-4">
+                    <div>
+                        <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">E-mail</label>
+                        <input type="email" value={email} onChange={(e) => setEmail(e.target.value)} className="mt-1 block w-full p-2 border border-gray-300 dark:border-gray-600 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 bg-gray-50 dark:bg-gray-700 dark:text-white" placeholder="seuemail@exemplo.com" />
+                    </div>
+                    <div>
+                        <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">Chave de Licença</label>
+                        <input type="text" value={licenseKey} onChange={(e) => setLicenseKey(e.target.value.toUpperCase())} className="mt-1 block w-full p-2 border border-gray-300 dark:border-gray-600 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 bg-gray-50 dark:bg-gray-700 dark:text-white" placeholder="KEY-XXXX-XXXX-XXXX" />
+                    </div>
+                    <div className="flex items-center">
+                        <input id="remember-me" name="remember-me" type="checkbox" checked={rememberMe} onChange={(e) => setRememberMe(e.target.checked)} className="h-4 w-4 text-blue-600 focus:ring-blue-500 border-gray-300 rounded" />
+                        <label htmlFor="remember-me" className="ml-2 block text-sm text-gray-900 dark:text-gray-300">Lembrar-se de mim</label>
+                    </div>
+                    <button onClick={handleValidation} disabled={loading} className="w-full bg-blue-600 text-white font-semibold py-2 px-4 rounded-lg shadow-md hover:bg-blue-700 transition duration-300 disabled:bg-blue-400 disabled:cursor-not-allowed">
+                        {loading ? 'A validar...' : 'Ativar'}
+                    </button>
+                </div>
+            </div>
+        </div>
+    );
+};
+
+
+// Componente de Calendário Personalizado
+const CustomDatePicker = ({ selectedDate, onChange, close }) => {
+    const [viewDate, setViewDate] = useState(selectedDate || new Date());
+    const calendarRef = useRef(null);
+
+    useEffect(() => {
+        function handleClickOutside(event) {
+            if (calendarRef.current && !calendarRef.current.contains(event.target)) {
+                close();
+            }
+        }
+        document.addEventListener("mousedown", handleClickOutside);
+        return () => document.removeEventListener("mousedown", handleClickOutside);
+    }, [calendarRef, close]);
+
+    const daysInMonth = new Date(viewDate.getFullYear(), viewDate.getMonth() + 1, 0).getDate();
+    const firstDayOfMonth = new Date(viewDate.getFullYear(), viewDate.getMonth(), 1).getDay();
+    const monthName = viewDate.toLocaleString('pt-BR', { month: 'long' });
+    const year = viewDate.getFullYear();
+
+    const changeMonth = (amount) => {
+        setViewDate(prev => {
+            const newDate = new Date(prev);
+            newDate.setMonth(newDate.getMonth() + amount);
+            return newDate;
+        });
+    };
+
+    const handleDayClick = (day) => {
+        const newDate = new Date(viewDate.getFullYear(), viewDate.getMonth(), day);
+        onChange(newDate);
+        close();
+    };
+    
+    // Agrupar dias em semanas
+    const blanks = Array(firstDayOfMonth).fill(null);
+    const days = Array.from({ length: daysInMonth }, (_, i) => i + 1);
+    const allDays = [...blanks, ...days];
+    const weeks = [];
+    for (let i = 0; i < allDays.length; i += 7) {
+        weeks.push(allDays.slice(i, i + 7));
+    }
+
+    return (
+        <div ref={calendarRef} className="absolute top-full right-0 mt-2 bg-white dark:bg-gray-800 border border-gray-300 dark:border-gray-600 rounded-lg shadow-lg p-4 z-50 w-64">
+            <div className="flex justify-between items-center mb-4">
+                <button onClick={() => changeMonth(-1)} className="p-1 rounded-full hover:bg-gray-200 dark:hover:bg-gray-700">&lt;</button>
+                <div className="font-semibold text-gray-800 dark:text-gray-200 capitalize">{`${monthName} de ${year}`}</div>
+                <button onClick={() => changeMonth(1)} className="p-1 rounded-full hover:bg-gray-200 dark:hover:bg-gray-700">&gt;</button>
+            </div>
+            <div className="grid grid-cols-7 gap-1 text-center text-sm mb-2">
+                {['D', 'S', 'T', 'Q', 'Q', 'S', 'S'].map((d, i) => <div key={i} className="font-medium text-gray-500 dark:text-gray-400 w-full">{d}</div>)}
+            </div>
+            <div className="space-y-1">
+                {weeks.map((week, i) => {
+                    const isWeekSelected = week.some(day => {
+                        if (!day || !selectedDate) return false;
+                        const currentDate = new Date(viewDate.getFullYear(), viewDate.getMonth(), day);
+                        const selDate = new Date(selectedDate.getFullYear(), selectedDate.getMonth(), selectedDate.getDate());
+                        return currentDate.getTime() === selDate.getTime();
+                    });
+
+                    return (
+                        <div key={i} className={`grid grid-cols-7 gap-1 text-center text-sm rounded-lg ${isWeekSelected ? 'bg-blue-200 dark:bg-blue-800/50' : ''}`}>
+                            {week.map((day, j) => {
+                                if (!day) return <div key={`empty-${j}`}></div>;
+                                const isSelected = selectedDate && day === selectedDate.getDate() && viewDate.getMonth() === selectedDate.getMonth() && viewDate.getFullYear() === selectedDate.getFullYear();
+                                return (
+                                    <button key={day} onClick={() => handleDayClick(day)} className={`p-1 w-full rounded-full ${isSelected ? 'bg-blue-500 text-white' : 'hover:bg-gray-200 dark:hover:bg-gray-600 text-gray-700 dark:text-gray-300'}`}>
+                                        {day}
+                                    </button>
+                                )
+                            })}
+                        </div>
+                    )
+                })}
+            </div>
+        </div>
+    );
+};
+
+// Componente principal da aplicação
+const MainAppContent = ({ theme, toggleTheme }) => {
+  const statusColors = {
+    'ENTREGUE': 'bg-green-600', 'IMPRESSO': 'bg-gray-500', 'MONTAR MATRIZ': 'bg-gray-400',
+    'MONTAR TRANSFER': 'bg-red-600', 'PRONTO': 'bg-green-400', 'IMPRIMIR': 'bg-yellow-400',
+    'COSTURA': 'bg-blue-300', 'CALANDRADO': 'bg-blue-600'
+  };
+ 
+  const [orders, setOrders] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [firebaseError, setFirebaseError] = useState(null);
+  const [formData, setFormData] = useState({
+    numeroPedido: '', cidade: '', vendedor: '', telefoneVendedor: '', nomeTime: '',
+    qtdCamisa: 0, qtdShort: 0, qtdMeiao: 0, qtdBolsa: 0,
+    situacaoLista: '', dataEntrega: '', procesoPedido: '', observacao: ''
+  });
+  const [fichaTecnicaData, setFichaTecnicaData] = useState({
+    moldeCamisa: '', tecidoFrente: '', tecidoCosta: '', tecidoManga: '', punho: '', tipoGola: '', corGola: '',
+    moldeShort: '', tecidoShort: '',
+    bandeira: '', faixaCapitao: '', meiao: ''
+  });
+  const [orderToEdit, setOrderToEdit] = useState(null);
+  const [showModal, setShowModal] = useState(false);
+  const [modalType, setModalType] = useState(null);
+  const [orderToDelete, setOrderToDelete] = useState(null);
+  const [selectedOrder, setSelectedOrder] = useState(null);
+  const [viewMode, setViewMode] = useState('kanban');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [listSearchQuery, setListSearchQuery] = useState('');
+  const [filterVendedor, setFilterVendedor] = useState('Todos');
+  const [formError, setFormError] = useState('');
+  const [openStatus, setOpenStatus] = useState('MONTAR MATRIZ');
+  const [selectedDate, setSelectedDate] = useState(new Date());
+  const [isDatePickerOpen, setIsDatePickerOpen] = useState(false);
+  const [modalTab, setModalTab] = useState('dados');
+  const [detailsTab, setDetailsTab] = useState('dados');
+
+  // --- NOVO: Estados para gerenciar vendedores ---
+  const [sellers, setSellers] = useState([]);
+  const [showSellerModal, setShowSellerModal] = useState(false);
+  const [newSellerName, setNewSellerName] = useState('');
+  const [newSellerPhone, setNewSellerPhone] = useState('');
+  // ---------------------------------------------
+
+  const kanbanStatuses = [
+    'MONTAR MATRIZ', 'MONTAR TRANSFER', 'IMPRIMIR', 'IMPRESSO',
+    'CALANDRADO', 'COSTURA', 'PRONTO', 'ENTREGUE',
+  ];
+ 
+  const weekFilterStatuses = [
+    'IMPRIMIR', 'IMPRESSO', 'CALANDRADO', 'COSTURA', 'PRONTO'
+  ];
+
+  // --- NOVO: useEffect para buscar vendedores ---
+  useEffect(() => {
+    // CORREÇÃO: Usar o caminho correto para a coleção 'vendedores'
+    const sellersCollectionRef = collection(db, `artifacts/${appId}/public/data/vendedores`);
+    const unsubscribe = onSnapshot(sellersCollectionRef, (snapshot) => {
+        const sellersData = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
+        setSellers(sellersData);
+    }, (error) => {
+        console.error("Erro ao buscar vendedores: ", error);
+        setFirebaseError(`Não foi possível carregar os vendedores. (Erro: ${error.code})`);
+    });
+    return () => unsubscribe();
+  }, []);
+  // ------------------------------------------
+
+  useEffect(() => {
+    setLoading(true);
+    setFirebaseError(null);
+    // CORREÇÃO: Usar o caminho correto para a coleção 'pedidos'
+    const collectionRef = collection(db, `artifacts/${appId}/public/data/pedidos`);
+    const q = query(collectionRef, orderBy('timestamp', 'desc'));
+
+    const unsubscribe = onSnapshot(q, (snapshot) => {
+      const firebaseOrders = snapshot.docs.map(doc => ({
+        id: doc.id, ...doc.data(),
+        timestamp: doc.data().timestamp ? doc.data().timestamp.toDate() : new Date()
+      }));
+
+      // Lógica para adiar pedidos atrasados
+      const today = new Date();
+      today.setHours(0, 0, 0, 0);
+      const todayString = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
+
+      firebaseOrders.forEach(order => {
+        if (order.dataEntrega && order.dataEntrega < todayString && order.status !== 'PRONTO' && order.status !== 'ENTREGUE') {
+            const nextWeek = new Date();
+            nextWeek.setDate(nextWeek.getDate() + 7);
+            const nextWeekString = `${nextWeek.getFullYear()}-${String(nextWeek.getMonth() + 1).padStart(2, '0')}-${String(nextWeek.getDate()).padStart(2, '0')}`;
+            // CORREÇÃO: Usar o caminho correto para o documento do pedido
+            const orderDocRef = doc(db, `artifacts/${appId}/public/data/pedidos`, order.id);
+            updateDoc(orderDocRef, { dataEntrega: nextWeekString });
+        }
+      });
+
+      setOrders(firebaseOrders);
+      setLoading(false);
+    }, (error) => {
+        console.error("Erro ao buscar dados do Firebase: ", error);
+        setFirebaseError(`Não foi possível carregar os dados. Verifique as regras de segurança do seu Firestore. (Erro: ${error.code})`);
+        setLoading(false);
+    });
+
+    return () => unsubscribe();
+  }, []);
+
+  const handleFormChange = (e) => {
+    const { name, value, type } = e.target;
+    
+    // --- ATUALIZADO: Sincronizar telefone ao selecionar vendedor ---
+    if (name === 'vendedor') {
+        const selectedSeller = sellers.find(seller => seller.name === value);
+        setFormData(prev => ({
+            ...prev,
+            vendedor: value,
+            telefoneVendedor: selectedSeller ? selectedSeller.phone : ''
+        }));
+    } else {
+        setFormData(prev => ({ ...prev, [name]: type === 'number' ? Number(value) : value }));
+    }
+    // -------------------------------------------------------------
+  };
+
+  const handleFichaChange = (e) => {
+    const { name, value } = e.target;
+    setFichaTecnicaData(prev => ({ ...prev, [name]: value }));
+  };
+
+  const handleAddOrder = async () => {
+    if (formData.nomeTime.trim() === '') { setFormError("Por favor, insira o nome do time."); return; }
+    setFormError('');
+    const orderData = { 
+        ...formData, 
+        fichaTecnica: fichaTecnicaData, 
+        status: 'MONTAR MATRIZ', 
+        timestamp: Timestamp.fromDate(new Date()) 
+    };
+    try { 
+        // CORREÇÃO: Usar o caminho correto para a coleção 'pedidos'
+        const ordersCollectionRef = collection(db, `artifacts/${appId}/public/data/pedidos`);
+        await addDoc(ordersCollectionRef, orderData); 
+        setShowModal(false); 
+    } 
+    catch (error) { console.error("Erro ao adicionar pedido: ", error); setFormError("Ocorreu um erro ao salvar o pedido."); }
+  };
+
+  const handleUpdateOrder = async () => {
+    if (!orderToEdit || formData.nomeTime.trim() === '') { setFormError("O nome do time não pode ficar em branco."); return; }
+    setFormError('');
+    const updatedData = { ...formData, fichaTecnica: fichaTecnicaData };
+    try { 
+        // CORREÇÃO: Usar o caminho correto para o documento do pedido
+        const orderDocRef = doc(db, `artifacts/${appId}/public/data/pedidos`, orderToEdit.id);
+        await updateDoc(orderDocRef, updatedData); 
+        setShowModal(false); 
+    } 
+    catch (error) { console.error("Erro ao atualizar pedido: ", error); setFormError("Ocorreu um erro ao atualizar o pedido."); }
+  };
+
+  const handleDeleteOrder = async () => {
+    if (orderToDelete) {
+      try { 
+          // CORREÇÃO: Usar o caminho correto para o documento do pedido
+          const orderDocRef = doc(db, `artifacts/${appId}/public/data/pedidos`, orderToDelete.id);
+          await deleteDoc(orderDocRef); 
+          setShowModal(false); 
+      } 
+      catch (error) { console.error("Erro ao excluir pedido: ", error); }
+    }
+  };
+ 
+  const handleAddToWeek = async (orderId) => {
+    const today = new Date();
+    const formattedDate = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
+    try { 
+        // CORREÇÃO: Usar o caminho correto para o documento do pedido
+        const orderDocRef = doc(db, `artifacts/${appId}/public/data/pedidos`, orderId);
+        await updateDoc(orderDocRef, { dataEntrega: formattedDate }); 
+        setShowModal(false); 
+        setSearchQuery(''); 
+    } 
+    catch (error) { console.error("Erro ao adicionar à semana: ", error); }
+  };
+
+  const updateOrderStatus = async (orderId, newStatus) => {
+    try {
+        // CORREÇÃO: Usar o caminho correto para o documento do pedido
+        const orderDocRef = doc(db, `artifacts/${appId}/public/data/pedidos`, orderId);
+        await updateDoc(orderDocRef, { status: newStatus });
+        if (newStatus === 'PRONTO') {
+            const order = orders.find(o => o.id === orderId);
+            if (order && order.telefoneVendedor) {
+                const message = encodeURIComponent(`Olá ${order.vendedor}, o pedido para o time ${order.nomeTime} está pronto para entrega!`);
+                window.open(`https://wa.me/${order.telefoneVendedor}?text=${message}`, '_blank');
+            } else if (order) {
+                console.log("Pedido pronto, mas sem telefone de vendedor para notificar.");
+            }
+        }
+    } catch (error) {
+        console.error("Erro ao atualizar status: ", error);
+    }
+  };
+
+  // --- NOVO: Funções para gerenciar vendedores ---
+  const handleAddSeller = async () => {
+    if (newSellerName.trim() === '') {
+        console.error("O nome do vendedor não pode estar em branco.");
+        return;
+    }
+    try {
+        // CORREÇÃO: Usar o caminho correto para a coleção 'vendedores'
+        const sellersCollectionRef = collection(db, `artifacts/${appId}/public/data/vendedores`);
+        await addDoc(sellersCollectionRef, {
+            name: newSellerName,
+            phone: newSellerPhone
+        });
+        setNewSellerName('');
+        setNewSellerPhone('');
+    } catch (error) {
+        console.error("Erro ao adicionar vendedor: ", error);
+    }
+  };
+
+  const handleDeleteSeller = async (sellerId) => {
+    try {
+        // CORREÇÃO: Usar o caminho correto para o documento do vendedor
+        const sellerDocRef = doc(db, `artifacts/${appId}/public/data/vendedores`, sellerId);
+        await deleteDoc(sellerDocRef);
+    } catch (error) {
+        console.error("Erro ao excluir vendedor: ", error);
+    }
+  };
+  // ----------------------------------------------
+
+
+  const moveToNextWeek = async (order) => {
+    if (!order.dataEntrega) return;
+    const currentDeliveryDate = new Date(order.dataEntrega + 'T00:00:00');
+    currentDeliveryDate.setDate(currentDeliveryDate.getDate() + 7);
+    const newDateString = `${currentDeliveryDate.getFullYear()}-${String(currentDeliveryDate.getMonth() + 1).padStart(2, '0')}-${String(currentDeliveryDate.getDate()).padStart(2, '0')}`;
+    try {
+        // CORREÇÃO: Usar o caminho correto para o documento do pedido
+        const orderDocRef = doc(db, `artifacts/${appId}/public/data/pedidos`, order.id);
+        await updateDoc(orderDocRef, { dataEntrega: newDateString });
+    } catch (error) {
+        console.error("Erro ao mover para a próxima semana: ", error);
+    }
+  };
+
+  const openAddModal = () => {
+    setFormError('');
+    setFormData({ numeroPedido: '', cidade: '', vendedor: '', telefoneVendedor: '', nomeTime: '', qtdCamisa: 0, qtdShort: 0, qtdMeiao: 0, qtdBolsa: 0, situacaoLista: '', dataEntrega: '', procesoPedido: '', observacao: '' });
+    setFichaTecnicaData({ moldeCamisa: '', tecidoFrente: '', tecidoCosta: '', tecidoManga: '', punho: '', tipoGola: '', corGola: '', moldeShort: '', tecidoShort: '', bandeira: '', faixaCapitao: '', meiao: '' });
+    setModalTab('dados');
+    setModalType('add'); 
+    setShowModal(true);
+  };
+
+  const openEditModal = (order) => { 
+    setFormError(''); 
+    setOrderToEdit(order); 
+
+    const defaultFormData = {
+        numeroPedido: '', cidade: '', vendedor: '', telefoneVendedor: '', nomeTime: '',
+        qtdCamisa: 0, qtdShort: 0, qtdMeiao: 0, qtdBolsa: 0,
+        situacaoLista: '', dataEntrega: '', procesoPedido: '', observacao: ''
+    };
+    const defaultFichaData = {
+        moldeCamisa: '', tecidoFrente: '', tecidoCosta: '', tecidoManga: '', punho: '', tipoGola: '', corGola: '',
+        moldeShort: '', tecidoShort: '',
+        bandeira: '', faixaCapitao: '', meiao: ''
+    };
+
+    setFormData({ ...defaultFormData, ...order });
+    setFichaTecnicaData({ ...defaultFichaData, ...(order.fichaTecnica || {}) });
+    
+    setModalTab('dados');
+    setModalType('edit'); 
+    setShowModal(true); 
+  };
+
+  const openDeleteModal = (order) => { setOrderToDelete(order); setModalType('delete'); setShowModal(true); };
+  const openAddToWeekModal = () => { setSearchQuery(''); setModalType('add-to-week'); setShowModal(true); };
+  const openDetailsModal = (order) => { setSelectedOrder(order); setDetailsTab('dados'); setModalType('view-details'); setShowModal(true); };
+
+  const weekFilteredOrders = useMemo(() => {
+    const startOfWeek = new Date(selectedDate);
+    startOfWeek.setDate(startOfWeek.getDate() - startOfWeek.getDay());
+    startOfWeek.setHours(0, 0, 0, 0);
+
+    const endOfWeek = new Date(startOfWeek);
+    endOfWeek.setDate(endOfWeek.getDate() + 6);
+    endOfWeek.setHours(23, 59, 59, 999);
+
+    return orders.filter(order => {
+        if (!order.dataEntrega) return false;
+        const orderDate = new Date(order.dataEntrega + 'T00:00:00');
+        return orderDate >= startOfWeek && orderDate <= endOfWeek && order.status !== 'PRONTO';
+    });
+  }, [orders, selectedDate]);
+
+  const uniqueVendedores = useMemo(() => ['Todos', ...sellers.map(s => s.name)], [sellers]);
+  
+  const listFilteredOrders = useMemo(() => orders.filter(order => (filterVendedor === 'Todos' || order.vendedor === filterVendedor) && (listSearchQuery === '' || (order.nomeTime && order.nomeTime.toLowerCase().includes(listSearchQuery.toLowerCase())) || (order.numeroPedido && String(order.numeroPedido).toLowerCase().includes(listSearchQuery.toLowerCase())))), [orders, listSearchQuery, filterVendedor]);
+  const searchedOrdersForAddToWeek = orders.filter(order => (order.nomeTime && order.nomeTime.toLowerCase().includes(searchQuery.toLowerCase())) || (order.numeroPedido && String(order.numeroPedido).toLowerCase().includes(searchQuery.toLowerCase())));
+ 
+  const handleStatusClick = (status) => setOpenStatus(openStatus === status ? null : status);
+
+  const calculateDaysRemaining = (deliveryDate) => {
+    if (!deliveryDate) return 'N/A';
+    const today = new Date(); today.setHours(0, 0, 0, 0);
+    const delivery = new Date(deliveryDate + 'T00:00:00');
+    const diffTime = delivery - today;
+    const diffDays = Math.ceil(diffTime / (1000 * 60 * 60 * 24));
+    if (diffDays < 0) return `Atrasado: ${Math.abs(diffDays)} dia(s)`;
+    if (diffDays === 0) return `Hoje`;
+    if (diffDays === 1) return `Amanhã`;
+    return `${diffDays} dias`;
+  };
+
+  if (loading) return (<div className="bg-gray-100 dark:bg-gray-900 min-h-screen flex items-center justify-center"><p className="text-gray-800 dark:text-gray-200">A carregar dados...</p></div>);
+  if (firebaseError) return (<div className="bg-gray-100 dark:bg-gray-900 min-h-screen flex items-center justify-center p-4"><div className="bg-red-100 dark:bg-red-900/20 border border-red-400 dark:border-red-500 text-red-700 dark:text-red-300 px-4 py-3 rounded-lg text-center shadow-lg"><h3 className="font-bold text-lg mb-2">Erro de Permissão</h3><p>{firebaseError}</p><p className="mt-2 text-sm">Verifique as regras de segurança do seu Firestore.</p></div></div>);
+
+  return (
+    <div className="bg-gray-100 dark:bg-gray-900 min-h-screen font-sans text-gray-800 dark:text-gray-200">
+      <div className="bg-blue-600 text-white p-4 flex justify-between items-center rounded-b-lg shadow-xl">
+        <div>
+            <h1 className="font-bold text-md md:text-lg">Gestão De Produção Diniz Sports</h1>
+            <p className="text-[10px]">Juntos, somos mais fortes e capazes de alcançar qualquer objetivo.</p>
+        </div>
+        <div className="flex items-center gap-4">
+            <button onClick={toggleTheme} className="p-2 rounded-full text-white bg-white/20 hover:bg-white/30 transition-colors duration-300" aria-label="Toggle theme">{theme === 'light' ? <MoonIcon /> : <SunIcon />}</button>
+        </div>
+      </div>
+      <div className="container mx-auto p-4 md:p-8">
+        <div className="flex justify-around items-center w-full gap-4 mb-10">
+            <div onClick={() => setViewMode('kanban')} className={`flex flex-col items-center justify-center p-4 rounded-xl shadow-md cursor-pointer transition duration-300 transform w-1/3 ${viewMode === 'kanban' ? 'bg-blue-600 text-white' : 'bg-white dark:bg-gray-800 text-gray-800 dark:text-gray-200 hover:bg-gray-200 dark:hover:bg-gray-700'}`}><svg className="w-8 h-8 mb-1" fill="currentColor" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path d="M3 3h18v2H3V3zm0 4h18v2H3V7zm0 4h18v2H3v-2zm0 4h18v2H3v-2zm0 4h18v2H3v-2z"/></svg><span className="text-sm font-semibold">Produção</span></div>
+            <div onClick={() => setViewMode('list')} className={`flex flex-col items-center justify-center p-4 rounded-xl shadow-md cursor-pointer transition duration-300 transform w-1/3 ${viewMode === 'list' ? 'bg-blue-600 text-white' : 'bg-white dark:bg-gray-800 text-gray-800 dark:text-gray-200 hover:bg-gray-200 dark:hover:bg-gray-700'}`}><svg className="w-8 h-8 mb-1" fill="currentColor" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path d="M14 2H6c-1.1 0-1.99.9-1.99 2L4 20c0 1.1.89 2 1.99 2H18c1.1 0 2-.9 2-2V8l-6-6zm-2 16h-2v-2h2v2zm0-4h-2v-2h2v2zm0-4h-2V8h2v2z"/></svg><span className="text-sm font-semibold">Pedidos</span></div>
+            <div onClick={() => setViewMode('week')} className={`flex flex-col items-center justify-center p-4 rounded-xl shadow-md cursor-pointer transition duration-300 transform w-1/3 ${viewMode === 'week' ? 'bg-blue-600 text-white' : 'bg-white dark:bg-gray-800 text-gray-800 dark:text-gray-200 hover:bg-gray-200 dark:hover:bg-gray-700'}`}><svg className="w-8 h-8 mb-1" fill="currentColor" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path d="M19 4h-1V2h-2v2H8V2H6v2H5c-1.11 0-1.99.9-1.99 2L3 20c0 1.1.89 2 2 2h14c1.1 0 2-.9 2-2V6c0-1.1-.9-2-2-2zm0 16H5V9h14v11zM7 11h10v2H7v-2z"/></svg><span className="text-sm font-semibold">Semana</span></div>
+        </div>
+        <div className="flex justify-end mb-6 gap-4">
+            {viewMode === 'week' && <button onClick={openAddToWeekModal} className="bg-blue-600 text-white font-semibold py-2 px-4 rounded-lg shadow-md hover:bg-blue-700 dark:hover:bg-blue-500 transition duration-300">Adicionar à Semana</button>}
+            {viewMode === 'list' && (
+                <>
+                    <button onClick={() => setShowSellerModal(true)} className="bg-green-600 text-white font-semibold py-2 px-4 rounded-lg shadow-md hover:bg-green-700 dark:hover:bg-green-500 transition duration-300">Gerenciar Vendedores</button>
+                    <button onClick={openAddModal} className="bg-blue-600 text-white font-semibold py-2 px-4 rounded-lg shadow-md hover:bg-blue-700 dark:hover:bg-blue-500 transition duration-300">Adicionar Pedido</button>
+                </>
+            )}
+        </div>
+
+        {viewMode === 'kanban' ? (
+          <div className="flex flex-col gap-4">{kanbanStatuses.map(status => (<div key={status} className="bg-white dark:bg-gray-800 rounded-xl shadow-lg p-3 w-full"><button onClick={() => handleStatusClick(status)} className={`flex items-center justify-between w-full py-2 px-4 rounded-lg text-sm font-semibold text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700 transition duration-300 ${openStatus === status ? 'bg-gray-100 dark:bg-gray-700' : ''}`}><div className="flex items-center"><div className={`w-2 h-2 rounded-full mr-2 ${statusColors[status]}`}></div><h2>{status} ({orders.filter(o => o.status === status).length})</h2></div></button>{openStatus === status && (<ul className="space-y-2 mt-2">{orders.filter(o => o.status === status).map(order => (<li key={order.id} onClick={() => openDetailsModal(order)} className="bg-gray-50 dark:bg-gray-700/50 p-2 rounded-lg shadow-sm flex items-center justify-between transition transform hover:scale-105 duration-200 cursor-pointer"><span className="text-sm font-medium text-gray-800 dark:text-gray-200">{order.nomeTime || 'N/A'}</span><div className="relative"><select onClick={(e) => e.stopPropagation()} onChange={(e) => updateOrderStatus(order.id, e.target.value)} value={order.status} className="text-sm p-1 rounded-lg bg-white dark:bg-gray-600 border border-gray-300 dark:border-gray-500 shadow-sm focus:outline-none focus:ring-2 focus:ring-blue-500">{kanbanStatuses.map(s => (<option key={s} value={s}>{s}</option>))}</select></div></li>))}{orders.filter(o => o.status === status).length === 0 && <p className="text-center text-gray-400 dark:text-gray-500 text-xs mt-2">Nenhum pedido</p>}</ul>)}</div>))}</div>
+        ) : viewMode === 'list' ? (
+              <div className="bg-white dark:bg-gray-800 rounded-xl shadow-lg p-6"><h2 className="text-xl font-semibold text-gray-700 dark:text-gray-200 mb-4">{`Todos os Pedidos (${listFilteredOrders.length})`}</h2><div className="flex flex-col md:flex-row gap-4 mb-6"><input type="text" value={listSearchQuery} onChange={(e) => setListSearchQuery(e.target.value)} placeholder="Pesquisar por time ou nº do pedido..." className="w-full md:w-1/2 p-2 border border-gray-300 dark:border-gray-600 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 bg-gray-50 dark:bg-gray-700 dark:text-white" /><select value={filterVendedor} onChange={(e) => setFilterVendedor(e.target.value)} className="w-full md:w-1/2 p-2 border border-gray-300 dark:border-gray-600 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 bg-gray-50 dark:bg-gray-700 dark:text-white">{uniqueVendedores.map(vendedor => <option key={vendedor} value={vendedor}>{vendedor}</option>)}</select></div><div className="overflow-x-auto"><table className="min-w-full divide-y divide-gray-200 dark:divide-gray-700"><thead className="bg-gray-50 dark:bg-gray-700"><tr><th className="px-6 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-300 uppercase tracking-wider">Nº Pedido</th><th className="px-6 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-300 uppercase tracking-wider">Nome do Time</th><th className="px-6 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-300 uppercase tracking-wider">Vendedor</th><th className="px-6 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-300 uppercase tracking-wider">Status</th><th className="px-6 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-300 uppercase tracking-wider">Data de Entrega</th><th className="px-6 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-300 uppercase tracking-wider">Ações</th></tr></thead><tbody className="bg-white dark:bg-gray-800 divide-y divide-gray-200 dark:divide-gray-700">{listFilteredOrders.map(order => (<tr key={order.id} className="hover:bg-gray-50 dark:hover:bg-gray-700/50 cursor-pointer" onClick={() => openDetailsModal(order)}><td className="px-6 py-4 whitespace-nowrap text-sm font-medium text-gray-900 dark:text-gray-100">{order.numeroPedido || 'N/A'}</td><td className="px-6 py-4 whitespace-nowrap text-sm text-gray-500 dark:text-gray-400">{order.nomeTime || 'N/A'}</td><td className="px-6 py-4 whitespace-nowrap text-sm text-gray-500 dark:text-gray-400">{order.vendedor || 'N/A'}</td><td className="px-6 py-4 whitespace-nowrap text-sm text-gray-500 dark:text-gray-400">{order.status || 'N/A'}</td><td className="px-6 py-4 whitespace-nowrap text-sm text-gray-500 dark:text-gray-400">{order.dataEntrega || 'N/A'}</td><td className="px-6 py-4 whitespace-nowrap text-right text-sm font-medium"><button onClick={(e) => { e.stopPropagation(); openDeleteModal(order); }} className="text-sm p-1 rounded-full text-red-600 hover:text-red-900 transition duration-200">Excluir</button></td></tr>))}{listFilteredOrders.length === 0 && (<tr><td colSpan="6" className="px-6 py-4 text-center text-gray-400 dark:text-gray-500">Nenhum pedido encontrado.</td></tr>)}</tbody></table></div></div>
+        ) : (
+              <div className="bg-white dark:bg-gray-800 rounded-xl shadow-lg p-6">
+                  <div className="flex justify-between items-center mb-4">
+                      <h2 className="text-xl font-semibold text-gray-700 dark:text-gray-200">Pedidos da Semana</h2>
+                      <div className="relative">
+                          <button onClick={() => setIsDatePickerOpen(p => !p)} className="flex items-center gap-2 text-gray-700 dark:text-gray-300 p-2 rounded-lg hover:bg-gray-200 dark:hover:bg-gray-700">
+                              <CalendarIcon />
+                              <span className="text-sm font-medium">Semana</span>
+                          </button>
+                          {isDatePickerOpen && <CustomDatePicker selectedDate={selectedDate} onChange={setSelectedDate} close={() => setIsDatePickerOpen(false)} />}
+                      </div>
+                  </div>
+                  <div className="space-y-2">{weekFilteredOrders.sort((a, b) => new Date(a.dataEntrega) - new Date(b.dataEntrega)).map(order => (<div key={order.id} onClick={() => openDetailsModal(order)} className="bg-gray-50 dark:bg-gray-700/50 rounded-lg p-3 border border-gray-200 dark:border-gray-700 cursor-pointer hover:bg-gray-100 dark:hover:bg-gray-700 transition-all duration-300">
+                      <div className="flex flex-col items-start gap-2">
+                          <span className="font-semibold text-gray-800 dark:text-gray-200">{order.nomeTime || 'N/A'}</span>
+                          <div className="flex items-center gap-2">
+                              <select onClick={(e) => e.stopPropagation()} onChange={(e) => updateOrderStatus(order.id, e.target.value)} value={order.status} className="text-xs py-0.5 px-1 rounded bg-white dark:bg-gray-600 border border-gray-300 dark:border-gray-500 shadow-sm focus:outline-none focus:ring-1 focus:ring-blue-500">
+                                  {weekFilterStatuses.map(s => (<option key={s} value={s}>{s}</option>))}
+                              </select>
+                              <button onClick={(e) => {e.stopPropagation(); moveToNextWeek(order)}} className="text-xs bg-blue-500 text-white py-1 px-2 rounded-full hover:bg-blue-600 transition duration-200">Próxima Semana</button>
+                          </div>
+                      </div>
+                  </div>))}{weekFilteredOrders.length === 0 && (<p className="text-center text-gray-400 dark:text-gray-500 py-4">Nenhum pedido para esta semana.</p>)}</div>
+              </div>
+        )}
+      </div>
+
+      {/* --- NOVO: Modal para Gerenciar Vendedores --- */}
+      {showSellerModal && (
+        <div className="fixed inset-0 bg-gray-600 bg-opacity-50 dark:bg-black dark:bg-opacity-75 overflow-y-auto h-full w-full flex items-center justify-center z-50">
+            <div className="relative p-8 bg-white dark:bg-gray-800 w-full max-w-lg rounded-lg shadow-xl m-4">
+                <button onClick={() => setShowSellerModal(false)} className="absolute top-4 right-4 text-gray-500 dark:text-gray-400 hover:text-gray-800 dark:hover:text-gray-200"><svg className="h-6 w-6" fill="none" stroke="currentColor" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M6 18L18 6M6 6l12 12"></path></svg></button>
+                <h3 className="text-xl font-semibold mb-4 text-gray-800 dark:text-gray-200">Gerenciar Vendedores</h3>
+                <div className="space-y-4 mb-6">
+                    <input type="text" value={newSellerName} onChange={(e) => setNewSellerName(e.target.value)} placeholder="Nome do Vendedor" className="w-full p-2 border border-gray-300 dark:border-gray-600 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 bg-gray-50 dark:bg-gray-700 dark:text-white"/>
+                    <input type="text" value={newSellerPhone} onChange={(e) => setNewSellerPhone(e.target.value)} placeholder="Telefone (Ex: 55189...)" className="w-full p-2 border border-gray-300 dark:border-gray-600 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 bg-gray-50 dark:bg-gray-700 dark:text-white"/>
+                    <button onClick={handleAddSeller} className="w-full bg-blue-600 text-white font-semibold py-2 px-4 rounded-lg shadow-md hover:bg-blue-700 transition duration-300">Adicionar Vendedor</button>
+                </div>
+                <div className="max-h-64 overflow-y-auto">
+                    <h4 className="text-lg font-semibold mb-2 text-gray-700 dark:text-gray-300">Vendedores Cadastrados</h4>
+                    <ul className="space-y-2">
+                        {sellers.map(seller => (
+                            <li key={seller.id} className="bg-gray-100 dark:bg-gray-700 p-3 rounded-lg flex items-center justify-between">
+                                <div>
+                                    <p className="font-medium text-gray-800 dark:text-gray-200">{seller.name}</p>
+                                    <p className="text-sm text-gray-500 dark:text-gray-400">{seller.phone}</p>
+                                </div>
+                                <button onClick={() => handleDeleteSeller(seller.id)} className="text-sm bg-red-500 text-white py-1 px-3 rounded-full hover:bg-red-600 transition duration-200">Excluir</button>
+                            </li>
+                        ))}
+                    </ul>
+                </div>
+            </div>
+        </div>
+      )}
+      {/* ------------------------------------------- */}
+
+
+      {/* Modal Principal */}
+      {showModal && (
+        <div className="fixed inset-0 bg-gray-600 bg-opacity-50 dark:bg-black dark:bg-opacity-75 overflow-y-auto h-full w-full flex items-center justify-center z-50">
+          <div className="relative p-8 bg-white dark:bg-gray-800 w-full max-w-2xl rounded-lg shadow-xl m-4">
+            <button onClick={() => setShowModal(false)} className="absolute top-4 right-4 text-gray-500 dark:text-gray-400 hover:text-gray-800 dark:hover:text-gray-200"><svg className="h-6 w-6" fill="none" stroke="currentColor" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M6 18L18 6M6 6l12 12"></path></svg></button>
+            {(modalType === 'add' || modalType === 'edit') && (
+              <>
+                <h3 className="text-xl font-semibold mb-4 text-gray-800 dark:text-gray-200">{modalType === 'add' ? 'Adicionar Novo Pedido' : 'Editar Pedido'}</h3>
+                {formError && (<div className="bg-red-100 border border-red-400 text-red-700 px-4 py-3 rounded-lg relative mb-4" role="alert"><span className="block sm:inline">{formError}</span></div>)}
+                
+                <div className="border-b border-gray-200 dark:border-gray-700 mb-4">
+                    <nav className="flex space-x-4">
+                        <button onClick={() => setModalTab('dados')} className={`py-2 px-4 text-sm font-medium ${modalTab === 'dados' ? 'border-b-2 border-blue-500 text-blue-600 dark:text-blue-400' : 'text-gray-500 dark:text-gray-400 hover:text-gray-700 dark:hover:text-gray-200'}`}>Dados do Pedido</button>
+                        <button onClick={() => setModalTab('ficha')} className={`py-2 px-4 text-sm font-medium ${modalTab === 'ficha' ? 'border-b-2 border-blue-500 text-blue-600 dark:text-blue-400' : 'text-gray-500 dark:text-gray-400 hover:text-gray-700 dark:hover:text-gray-200'}`}>Ficha Técnica</button>
+                    </nav>
+                </div>
+
+                <div className="max-h-96 overflow-y-auto pr-2">
+                    {modalTab === 'dados' && (
+                        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                            {(() => {
+                                const inputClass = "w-full p-2 border border-gray-300 dark:border-gray-600 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 bg-gray-50 dark:bg-gray-700 dark:text-white";
+                                const labelClass = "block text-sm font-medium text-gray-700 dark:text-gray-300";
+                                return (<>
+                                    <div className="space-y-2"><label className={labelClass}>Número do Pedido</label><input type="text" name="numeroPedido" value={formData.numeroPedido} onChange={handleFormChange} className={inputClass} /></div>
+                                    <div className="space-y-2"><label className={labelClass}>Cidade</label><input type="text" name="cidade" value={formData.cidade} onChange={handleFormChange} className={inputClass} /></div>
+                                    
+                                    <div className="space-y-2">
+                                        <label className={labelClass}>Vendedor</label>
+                                        <select name="vendedor" value={formData.vendedor} onChange={handleFormChange} className={inputClass}>
+                                            <option value="">Selecione...</option>
+                                            {sellers.map(seller => (<option key={seller.id} value={seller.name}>{seller.name}</option>))}
+                                        </select>
+                                    </div>
+
+                                    <div className="space-y-2"><label className={labelClass}>Telefone do Vendedor</label><input type="text" name="telefoneVendedor" value={formData.telefoneVendedor} onChange={handleFormChange} className={inputClass} placeholder="Ex: 5518999999999" /></div>
+                                    <div className="space-y-2"><label className={labelClass}>Nome do Time</label><input type="text" name="nomeTime" value={formData.nomeTime} onChange={handleFormChange} className={inputClass} /></div>
+                                    <div className="space-y-2"><label className={labelClass}>Qtd. Camisa</label><input type="number" name="qtdCamisa" value={formData.qtdCamisa} onChange={handleFormChange} className={inputClass} /></div>
+                                    <div className="space-y-2"><label className={labelClass}>Qtd. Short</label><input type="number" name="qtdShort" value={formData.qtdShort} onChange={handleFormChange} className={inputClass} /></div>
+                                    <div className="space-y-2"><label className={labelClass}>Qtd. Meião</label><input type="number" name="qtdMeiao" value={formData.qtdMeiao} onChange={handleFormChange} className={inputClass} /></div>
+                                    <div className="space-y-2"><label className={labelClass}>Qtd. Bolsa</label><input type="number" name="qtdBolsa" value={formData.qtdBolsa} onChange={handleFormChange} className={inputClass} /></div>
+                                    <div className="space-y-2"><label className={labelClass}>Situação da Lista</label><input type="text" name="situacaoLista" value={formData.situacaoLista} onChange={handleFormChange} className={inputClass} /></div>
+                                    <div className="space-y-2"><label className={labelClass}>Processo do Pedido</label><select name="procesoPedido" value={formData.procesoPedido} onChange={handleFormChange} className={inputClass}><option value="">Selecione...</option>{kanbanStatuses.map(status => (<option key={status} value={status}>{status}</option>))}</select></div>
+                                    <div className="space-y-2"><label className={labelClass}>Data de Entrega</label><input type="date" name="dataEntrega" value={formData.dataEntrega} onChange={handleFormChange} className={inputClass} /></div>
+                                    <div className="md:col-span-2 space-y-2"><label className={labelClass}>Observação</label><textarea name="observacao" value={formData.observacao} onChange={handleFormChange} className={inputClass}></textarea></div>
+                                </>);
+                            })()}
+                        </div>
+                    )}
+                    {modalTab === 'ficha' && (
+                        <div className="space-y-6">
+                            {(() => {
+                                const inputClass = "w-full p-2 border border-gray-300 dark:border-gray-600 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 bg-gray-50 dark:bg-gray-700 dark:text-white";
+                                const labelClass = "block text-sm font-medium text-gray-700 dark:text-gray-300";
+                                return (<>
+                                    <div><h4 className="font-semibold mb-2 text-gray-800 dark:text-gray-200">Dados da Camisa</h4>
+                                        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                                            <div className="space-y-2"><label className={labelClass}>Molde Camisa</label><input type="text" name="moldeCamisa" value={fichaTecnicaData.moldeCamisa} onChange={handleFichaChange} className={inputClass} /></div>
+                                            <div className="space-y-2"><label className={labelClass}>Tecido Frente</label><input type="text" name="tecidoFrente" value={fichaTecnicaData.tecidoFrente} onChange={handleFichaChange} className={inputClass} /></div>
+                                            <div className="space-y-2"><label className={labelClass}>Tecido Costa</label><input type="text" name="tecidoCosta" value={fichaTecnicaData.tecidoCosta} onChange={handleFichaChange} className={inputClass} /></div>
+                                            <div className="space-y-2"><label className={labelClass}>Tecido Manga</label><input type="text" name="tecidoManga" value={fichaTecnicaData.tecidoManga} onChange={handleFichaChange} className={inputClass} /></div>
+                                            <div className="space-y-2"><label className={labelClass}>Punho</label><input type="text" name="punho" value={fichaTecnicaData.punho} onChange={handleFichaChange} className={inputClass} /></div>
+                                            <div className="space-y-2"><label className={labelClass}>Tipo de Gola</label><input type="text" name="tipoGola" value={fichaTecnicaData.tipoGola} onChange={handleFichaChange} className={inputClass} /></div>
+                                            <div className="space-y-2"><label className={labelClass}>Cor da Gola</label><input type="text" name="corGola" value={fichaTecnicaData.corGola} onChange={handleFichaChange} className={inputClass} /></div>
+                                        </div>
+                                    </div>
+                                    <div className="pt-6 border-t border-gray-200 dark:border-gray-700"><h4 className="font-semibold mb-2 text-gray-800 dark:text-gray-200">Dados do Short</h4>
+                                        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                                            <div className="space-y-2"><label className={labelClass}>Molde Short</label><input type="text" name="moldeShort" value={fichaTecnicaData.moldeShort} onChange={handleFichaChange} className={inputClass} /></div>
+                                            <div className="space-y-2"><label className={labelClass}>Tecido Short</label><input type="text" name="tecidoShort" value={fichaTecnicaData.tecidoShort} onChange={handleFichaChange} className={inputClass} /></div>
+                                        </div>
+                                    </div>
+                                    <div className="pt-6 border-t border-gray-200 dark:border-gray-700"><h4 className="font-semibold mb-2 text-gray-800 dark:text-gray-200">Dados Acessórios</h4>
+                                        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                                            <div className="space-y-2"><label className={labelClass}>Bandeira</label><input type="text" name="bandeira" value={fichaTecnicaData.bandeira} onChange={handleFichaChange} className={inputClass} /></div>
+                                            <div className="space-y-2"><label className={labelClass}>Faixa de Capitão</label><input type="text" name="faixaCapitao" value={fichaTecnicaData.faixaCapitao} onChange={handleFichaChange} className={inputClass} /></div>
+                                            <div className="space-y-2"><label className={labelClass}>Meião</label><input type="text" name="meiao" value={fichaTecnicaData.meiao} onChange={handleFichaChange} className={inputClass} /></div>
+                                        </div>
+                                    </div>
+                                </>);
+                            })()}
+                        </div>
+                    )}
+                </div>
+                <div className="flex justify-end space-x-2 mt-6"><button onClick={() => setShowModal(false)} className="bg-gray-300 dark:bg-gray-600 text-gray-800 dark:text-gray-200 font-semibold py-2 px-4 rounded-lg hover:bg-gray-400 dark:hover:bg-gray-500 transition duration-300">Cancelar</button><button onClick={modalType === 'add' ? handleAddOrder : handleUpdateOrder} className="bg-blue-600 text-white font-semibold py-2 px-4 rounded-lg shadow-md hover:bg-blue-700 dark:hover:bg-blue-500 transition duration-300">{modalType === 'add' ? 'Adicionar' : 'Salvar'}</button></div>
+              </>
+            )}
+            {modalType === 'delete' && ( <> <h3 className="text-xl font-semibold mb-4 text-gray-800 dark:text-gray-200">Confirmar Exclusão</h3> <p className="mb-4 text-gray-600 dark:text-gray-400">Tem certeza de que deseja excluir o pedido <span className="font-bold">"{orderToDelete?.nomeTime}"</span>?</p> <div className="flex justify-end space-x-2"><button onClick={() => setShowModal(false)} className="bg-gray-300 dark:bg-gray-600 text-gray-800 dark:text-gray-200 font-semibold py-2 px-4 rounded-lg hover:bg-gray-400 dark:hover:bg-gray-500 transition duration-300">Cancelar</button><button onClick={handleDeleteOrder} className="bg-red-600 text-white font-semibold py-2 px-4 rounded-lg hover:bg-red-700 transition duration-300">Excluir</button></div> </>)}
+            {modalType === 'add-to-week' && ( <> <h3 className="text-xl font-semibold mb-4 text-gray-800 dark:text-gray-200">Adicionar à Semana</h3> <input type="text" value={searchQuery} onChange={(e) => setSearchQuery(e.target.value)} placeholder="Buscar por nome do time ou Nº do pedido..." className="w-full p-2 mb-4 border border-gray-300 dark:border-gray-600 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 bg-gray-50 dark:bg-gray-700 dark:text-white"/> <div className="max-h-64 overflow-y-auto"><ul className="space-y-2">{searchedOrdersForAddToWeek.length > 0 ? (searchedOrdersForAddToWeek.map(order => (<li key={order.id} className="bg-gray-100 dark:bg-gray-700 p-3 rounded-lg flex items-center justify-between"><span className="font-medium text-gray-800 dark:text-gray-200">{order.nomeTime || order.numeroPedido || 'Pedido sem nome'}</span><button onClick={() => handleAddToWeek(order.id)} className="text-sm bg-blue-500 text-white py-1 px-3 rounded-full hover:bg-blue-600 transition duration-200">Adicionar</button></li>))) : (<p className="text-center text-gray-400 dark:text-gray-500">Nenhum resultado.</p>)}</ul></div> <div className="flex justify-end space-x-2 mt-6"><button onClick={() => setShowModal(false)} className="bg-gray-300 dark:bg-gray-600 text-gray-800 dark:text-gray-200 font-semibold py-2 px-4 rounded-lg hover:bg-gray-400 dark:hover:bg-gray-500 transition duration-300">Fechar</button></div> </>)}
+            {modalType === 'view-details' && selectedOrder && ( 
+            <>
+                <div className="border-b border-gray-200 dark:border-gray-700 mb-4">
+                    <nav className="flex space-x-4">
+                        <button onClick={() => setDetailsTab('dados')} className={`py-2 px-4 text-sm font-medium ${detailsTab === 'dados' ? 'border-b-2 border-blue-500 text-blue-600 dark:text-blue-400' : 'text-gray-500 dark:text-gray-400 hover:text-gray-700 dark:hover:text-gray-200'}`}>Detalhes do Pedido</button>
+                        <button onClick={() => setDetailsTab('ficha')} className={`py-2 px-4 text-sm font-medium ${detailsTab === 'ficha' ? 'border-b-2 border-blue-500 text-blue-600 dark:text-blue-400' : 'text-gray-500 dark:text-gray-400 hover:text-gray-700 dark:hover:text-gray-200'}`}>Ficha Técnica</button>
+                    </nav>
+                </div>
+                <div className="max-h-96 overflow-y-auto pr-2">
+                {detailsTab === 'dados' ? (
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-sm text-gray-700 dark:text-gray-300">
+                        <p><strong>Nº do Pedido:</strong> {selectedOrder.numeroPedido || 'N/A'}</p>
+                        <p><strong>Vendedor:</strong> {selectedOrder.vendedor || 'N/A'}</p>
+                        <p><strong>Telefone:</strong> {selectedOrder.telefoneVendedor || 'N/A'}</p>
+                        <p><strong>Nome do Time:</strong> {selectedOrder.nomeTime || 'N/A'}</p>
+                        <p><strong>Cidade:</strong> {selectedOrder.cidade || 'N/A'}</p>
+                        <p><strong>Qtd. Camisa:</strong> {selectedOrder.qtdCamisa || 0}</p>
+                        <p><strong>Qtd. Short:</strong> {selectedOrder.qtdShort || 0}</p>
+                        <p><strong>Qtd. Meião:</strong> {selectedOrder.qtdMeiao || 0}</p>
+                        <p><strong>Qtd. Bolsa:</strong> {selectedOrder.qtdBolsa || 0}</p>
+                        <p><strong>Situação da Lista:</strong> {selectedOrder.situacaoLista || 'N/A'}</p>
+                        <p><strong>Processo do Pedido:</strong> {selectedOrder.procesoPedido || 'N/A'}</p>
+                        <p><strong>Data de Entrega:</strong> {selectedOrder.dataEntrega || 'N/A'}</p>
+                        <p><strong>Faltam para a Entrega:</strong> {calculateDaysRemaining(selectedOrder.dataEntrega)}</p>
+                        <div className="md:col-span-2"><p><strong>Observação:</strong> {selectedOrder.observacao || 'N/A'}</p></div>
+                    </div>
+                ) : (
+                    <div className="space-y-6 text-sm text-gray-700 dark:text-gray-300">
+                        <div><h4 className="font-semibold mb-2 text-gray-800 dark:text-gray-200">Dados da Camisa</h4>
+                            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                                <p><strong>Molde Camisa:</strong> {selectedOrder.fichaTecnica?.moldeCamisa || 'N/A'}</p>
+                                <p><strong>Tecido Frente:</strong> {selectedOrder.fichaTecnica?.tecidoFrente || 'N/A'}</p>
+                                <p><strong>Tecido Costa:</strong> {selectedOrder.fichaTecnica?.tecidoCosta || 'N/A'}</p>
+                                <p><strong>Tecido Manga:</strong> {selectedOrder.fichaTecnica?.tecidoManga || 'N/A'}</p>
+                                <p><strong>Punho:</strong> {selectedOrder.fichaTecnica?.punho || 'N/A'}</p>
+                                <p><strong>Tipo de Gola:</strong> {selectedOrder.fichaTecnica?.tipoGola || 'N/A'}</p>
+                                <p><strong>Cor da Gola:</strong> {selectedOrder.fichaTecnica?.corGola || 'N/A'}</p>
+                            </div>
+                        </div>
+                        <div className="pt-6 border-t border-gray-200 dark:border-gray-700"><h4 className="font-semibold mb-2 text-gray-800 dark:text-gray-200">Dados do Short</h4>
+                            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                                <p><strong>Molde Short:</strong> {selectedOrder.fichaTecnica?.moldeShort || 'N/A'}</p>
+                                <p><strong>Tecido Short:</strong> {selectedOrder.fichaTecnica?.tecidoShort || 'N/A'}</p>
+                            </div>
+                        </div>
+                        <div className="pt-6 border-t border-gray-200 dark:border-gray-700"><h4 className="font-semibold mb-2 text-gray-800 dark:text-gray-200">Dados Acessórios</h4>
+                            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                                <p><strong>Bandeira:</strong> {selectedOrder.fichaTecnica?.bandeira || 'N/A'}</p>
+                                <p><strong>Faixa de Capitão:</strong> {selectedOrder.fichaTecnica?.faixaCapitao || 'N/A'}</p>
+                                <p><strong>Meião:</strong> {selectedOrder.fichaTecnica?.meiao || 'N/A'}</p>
+                            </div>
+                        </div>
+                    </div>
+                )}
+                </div>
+                <div className="flex justify-end space-x-2 mt-6"> <button onClick={() => setShowModal(false)} className="bg-gray-300 dark:bg-gray-600 text-gray-800 dark:text-gray-200 font-semibold py-2 px-4 rounded-lg hover:bg-gray-400 dark:hover:bg-gray-500 transition duration-300">Fechar</button> <button onClick={() => openEditModal(selectedOrder)} className="bg-yellow-500 text-white font-semibold py-2 px-4 rounded-lg shadow-md hover:bg-yellow-600 transition duration-300">Editar</button> </div> 
+            </>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};
+
+// Componente principal que gere o estado do tema e da licença
+const App = () => {
+    const [hasLicense, setHasLicense] = useState(false); 
+    const [loading, setLoading] = useState(true);
+    const [authInitialized, setAuthInitialized] = useState(false);
+
+    const [theme, setTheme] = useState(() => {
+        if (localStorage.getItem('theme') === 'dark') return 'dark';
+        if (localStorage.getItem('theme') === 'light') return 'light';
+        return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+    });
+    
+    // CORREÇÃO: Lógica de autenticação simplificada e reativada a verificação de licença.
+    useEffect(() => {
+        // A autenticação anônima é necessária para que as regras de segurança do Firestore
+        // permitam a leitura da coleção de licenças.
+        const unsubscribe = onAuthStateChanged(auth, (user) => {
+            if (user) {
+                setAuthInitialized(true);
+            } else {
+                signInAnonymously(auth).catch(error => {
+                    console.error("Falha no login anônimo, a validação da licença pode falhar.", error);
+                    // Mesmo com falha, continuamos para que o usuário veja a tela de licença.
+                    setAuthInitialized(true);
+                });
+            }
+        });
+        return () => unsubscribe();
+    }, []);
+
+    // Lógica de verificação de licença foi REATIVADA.
+    useEffect(() => {
+        // Só executa depois que a autenticação anônima estiver pronta.
+        if (!authInitialized) return;
+
+        const checkLicense = async () => {
+            const storedKey = localStorage.getItem('licenseKey');
+            const storedEmail = localStorage.getItem('savedEmail');
+
+            if (!storedKey || !storedEmail) {
+                setHasLicense(false);
+                setLoading(false);
+                return;
+            }
+            
+            try {
+                const licensesRef = collection(db, `artifacts/${appId}/public/data/licenses`);
+                const q = query(licensesRef, where("key", "==", storedKey), where("clientEmail", "==", storedEmail));
+                const querySnapshot = await getDocs(q);
+
+                if (querySnapshot.empty) {
+                    localStorage.removeItem('licenseKey');
+                    localStorage.removeItem('savedEmail');
+                    setHasLicense(false);
+                    return;
+                }
+                
+                let licenseData = null;
+                querySnapshot.forEach(doc => { licenseData = doc.data(); });
+                
+                const expirationDate = licenseData.expiresAt.toDate();
+                if (licenseData.status === 'active' && new Date() < expirationDate) {
+                    // Se a licença for válida, libera o acesso.
+                    setHasLicense(true);
+                } else {
+                    // Se a licença expirou ou foi revogada, remove do armazenamento.
+                    localStorage.removeItem('licenseKey');
+                    localStorage.removeItem('savedEmail');
+                    setHasLicense(false);
+                }
+            } catch (error) {
+                console.error("Erro ao revalidar licença:", error);
+                localStorage.removeItem('licenseKey');
+                localStorage.removeItem('savedEmail');
+                setHasLicense(false);
+            } finally {
+                setLoading(false);
+            }
+        };
+        checkLicense();
+    }, [authInitialized]);
+
+
+    useEffect(() => {
+        const root = window.document.documentElement;
+        if (theme === 'dark') root.classList.add('dark');
+        else root.classList.remove('dark');
+        localStorage.setItem('theme', theme);
+    }, [theme]);
+
+    const toggleTheme = () => setTheme(prevTheme => (prevTheme === 'light' ? 'dark' : 'light'));
+    
+    const handleLicenseSuccess = () => setHasLicense(true);
+
+    if (loading) {
+        return <div className="bg-gray-100 dark:bg-gray-900 min-h-screen flex items-center justify-center"><p className="text-gray-800 dark:text-gray-200">A verificar licença...</p></div>;
+    }
+
+    // Renderiza a tela de licença se não tiver uma licença válida,
+    // ou a aplicação principal se a licença for validada com sucesso.
+    return hasLicense 
+        ? <MainAppContent theme={theme} toggleTheme={toggleTheme} /> 
+        : <LicenseScreen onLicenseSuccess={handleLicenseSuccess} />;
+};
+
+export default App;
